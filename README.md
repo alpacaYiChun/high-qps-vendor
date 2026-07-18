@@ -133,8 +133,8 @@ Redis is configured with AOF in Compose. Production should use Redis replication
 
 | Environment variable | Default |
 |---|---|
-| `DB_URL` | `jdbc:postgresql://localhost:5432/miaosha` |
-| `DB_USER` / `DB_PASSWORD` | `miaosha` / `miaosha` |
+| `DB_URL` | `jdbc:postgresql://localhost:5432/vendor_flash_sale` |
+| `DB_USER` / `DB_PASSWORD` | `vendor_app` / `local_vendor_password` |
 | `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` |
 | `CAMPAIGN_ID` | `vendor-flash-sale-2026` |
 | `TRUST_FORWARD_HEADERS` | `false` |

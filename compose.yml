@@ -2,15 +2,15 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: miaosha
-      POSTGRES_USER: miaosha
-      POSTGRES_PASSWORD: miaosha
+      POSTGRES_DB: vendor_flash_sale
+      POSTGRES_USER: vendor_app
+      POSTGRES_PASSWORD: local_vendor_password
     ports:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U miaosha -d miaosha"]
+      test: ["CMD-SHELL", "pg_isready -U vendor_app -d vendor_flash_sale"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -31,9 +31,9 @@ services:
   app:
     build: .
     environment:
-      DB_URL: jdbc:postgresql://postgres:5432/miaosha
-      DB_USER: miaosha
-      DB_PASSWORD: miaosha
+      DB_URL: jdbc:postgresql://postgres:5432/vendor_flash_sale
+      DB_USER: vendor_app
+      DB_PASSWORD: local_vendor_password
       REDIS_HOST: redis
       JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75.0
     depends_on:
