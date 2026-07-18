@@ -11,10 +11,10 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.example</groupId>
-    <artifactId>miao-sha</artifactId>
+    <groupId>io.highqps.vendor</groupId>
+    <artifactId>high-qps-vendor</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name>miao-sha</name>
+    <name>high-qps-vendor</name>
     <description>Production-oriented flash-sale backend</description>
 
     <properties>

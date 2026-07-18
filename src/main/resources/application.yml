@@ -1,6 +1,6 @@
 spring:
   application:
-    name: miao-sha
+    name: high-qps-vendor
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/miaosha}
     username: ${DB_USER:miaosha}
@@ -58,7 +58,7 @@ management:
       enabled: true
 
 flash-sale:
-  campaign-id: ${CAMPAIGN_ID:demo}
+  campaign-id: ${CAMPAIGN_ID:vendor-flash-sale-2026}
   payment-timeout: 5m
   buyer-marker-ttl: 7d
   stream-group: order-creators
@@ -77,4 +77,4 @@ flash-sale:
 logging:
   level:
     root: INFO
-    com.example.miaosha: INFO
+    io.highqps.vendor.flashsale: INFO

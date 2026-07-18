@@ -40,4 +40,4 @@ CREATE INDEX idx_outbox_unprocessed ON inventory_return_outbox(created_at)
     WHERE processed_at IS NULL;
 
 INSERT INTO flash_sale_product(id, name, total_stock)
-VALUES (1001, 'Demo Flash-Sale Product', 100);
+VALUES (1001, 'Vendor Launch Limited-Release Product', 100);

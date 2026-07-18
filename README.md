@@ -1,4 +1,4 @@
-# Miao Sha (秒杀) backend
+# High-QPS Vendor Flash-Sale Backend
 
 A production-oriented Spring Boot flash-sale service. Redis handles the high-contention admission path, while PostgreSQL remains the durable source of truth for orders.
 
@@ -58,7 +58,7 @@ Wait for the app to become healthy:
 curl http://localhost:8080/actuator/health/readiness
 ```
 
-The Flyway migration creates demo product `1001` with stock `100`.
+The Flyway migration creates seed product `1001` with stock `100`.
 
 ### Reserve one item
 
@@ -101,7 +101,7 @@ If payment does not win before the deadline, the scanner changes `PENDING -> CAN
 | `GET /api/v1/orders/{orderId}` | Current durable order state |
 | `POST /api/v1/orders/{orderId}/pay` | Paid order or `409` after expiry |
 
-`X-User-Id` is a demo identity adapter. In production, populate the user ID from a verified JWT/session principal; do not trust this header from the public internet.
+`X-User-Id` is a gateway identity adapter. Populate it only from a verified JWT/session principal at a trusted gateway; do not trust this header from the public internet.
 
 ## Rate limiting
 
@@ -127,7 +127,7 @@ The application buckets are stored in Redis and updated atomically by Lua, so li
 - **Redis data is lost:** on restart, missing stock keys are reconstructed from product total stock minus durable `PENDING` and `PAID` quantity.
 - **App dies after DB cancellation:** the durable outbox keeps retrying the Redis return.
 
-Redis is configured with AOF in Compose. Production should use Redis replication/managed failover and PostgreSQL backups. The stream, stock, and buyer keys share the campaign hash tag (`{demo}`), allowing the reservation Lua script to run on Redis Cluster. Very large campaigns should be partitioned into multiple campaign/shard hash tags to avoid a single hot Redis slot.
+Redis is configured with AOF in Compose. Production should use Redis replication/managed failover and PostgreSQL backups. The stream, stock, and buyer keys share the campaign hash tag (`{vendor-flash-sale-2026}`), allowing the reservation Lua script to run on Redis Cluster. Very large campaigns should be partitioned into multiple campaign/shard hash tags to avoid a single hot Redis slot.
 
 ## Configuration
 
@@ -136,7 +136,7 @@ Redis is configured with AOF in Compose. Production should use Redis replication
 | `DB_URL` | `jdbc:postgresql://localhost:5432/miaosha` |
 | `DB_USER` / `DB_PASSWORD` | `miaosha` / `miaosha` |
 | `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` |
-| `CAMPAIGN_ID` | `demo` |
+| `CAMPAIGN_ID` | `vendor-flash-sale-2026` |
 | `TRUST_FORWARD_HEADERS` | `false` |
 
 Additional limits and worker intervals are under `flash-sale` in `application.yml`.
