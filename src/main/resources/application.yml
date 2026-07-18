@@ -1,0 +1,80 @@
+spring:
+  application:
+    name: miao-sha
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/miaosha}
+    username: ${DB_USER:miaosha}
+    password: ${DB_PASSWORD:miaosha}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      connection-timeout: 2000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 1s
+      connect-timeout: 1s
+      lettuce:
+        pool:
+          max-active: 32
+          max-idle: 16
+          min-idle: 4
+  threads:
+    virtual:
+      enabled: true
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: miaosha-scheduler-
+
+server:
+  shutdown: graceful
+  forward-headers-strategy: none
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+
+flash-sale:
+  campaign-id: ${CAMPAIGN_ID:demo}
+  payment-timeout: 5m
+  buyer-marker-ttl: 7d
+  stream-group: order-creators
+  trust-forward-headers: ${TRUST_FORWARD_HEADERS:false}
+  rate-limit:
+    ip:
+      capacity: 30
+      refill-per-second: 10
+    user:
+      capacity: 10
+      refill-per-second: 5
+    product:
+      capacity: 2
+      refill-per-second: 0.5
+
+logging:
+  level:
+    root: INFO
+    com.example.miaosha: INFO
