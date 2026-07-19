@@ -9,7 +9,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.config.TopicBuilder;
-import org.springframework.util.backoff.ExponentialBackOffWithMaxRetries;
+import org.springframework.util.backoff.ExponentialBackOff;
 
 @Configuration
 public class KafkaInfrastructureConfig {
@@ -40,10 +40,9 @@ public class KafkaInfrastructureConfig {
                 kafkaTemplate,
                 (record, exception) -> new TopicPartition(
                         properties.messaging().reservationDeadLetterTopic(), record.partition()));
-        ExponentialBackOffWithMaxRetries backOff = new ExponentialBackOffWithMaxRetries(6);
-        backOff.setInitialInterval(250);
-        backOff.setMultiplier(2.0);
+        ExponentialBackOff backOff = new ExponentialBackOff(250, 2.0);
         backOff.setMaxInterval(10_000);
+        backOff.setMaxElapsedTime(30_000);
         DefaultErrorHandler handler = new DefaultErrorHandler(recoverer, backOff);
         handler.addNotRetryableExceptions(IllegalArgumentException.class);
         return handler;
