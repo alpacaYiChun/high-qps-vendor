@@ -17,29 +17,35 @@ public class InventoryReturnPublisher {
 
     private final InventoryReturnOutboxRepository outboxRepository;
     private final RedisReservationGateway reservationGateway;
+    private final SoldOutGate soldOutGate;
     private final Clock clock;
 
     public InventoryReturnPublisher(
             InventoryReturnOutboxRepository outboxRepository,
             RedisReservationGateway reservationGateway,
+            SoldOutGate soldOutGate,
             Clock clock) {
         this.outboxRepository = outboxRepository;
         this.reservationGateway = reservationGateway;
+        this.soldOutGate = soldOutGate;
         this.clock = clock;
     }
 
-    @Scheduled(fixedDelayString = "${flash-sale.outbox-poll-delay:500}")
+    @Scheduled(fixedDelayString = "${flash-sale.outbox-poll-delay:100}")
     @Transactional
     void publishInventoryReturns() {
         List<InventoryReturnOutbox> events = outboxRepository
-                .findTop100ByProcessedAtIsNullOrderByCreatedAtAsc();
+                .lockUnprocessedBatch(500);
         for (InventoryReturnOutbox event : events) {
             try {
-                reservationGateway.restore(
+                boolean restored = reservationGateway.restore(
                         event.getProductId(),
                         event.getUserId(),
                         event.getRequestId(),
                         event.getQuantity());
+                if (restored) {
+                    soldOutGate.inventoryMayBeAvailable(event.getProductId());
+                }
                 // A zero result is also terminal: it means another retry already restored it,
                 // or the reservation marker no longer belongs to this request.
                 event.markProcessed(clock.instant());

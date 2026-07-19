@@ -4,6 +4,7 @@ import io.highqps.vendor.flashsale.service.DuplicatePurchaseException;
 import io.highqps.vendor.flashsale.service.InventoryUnavailableException;
 import io.highqps.vendor.flashsale.service.OrderExpiredException;
 import io.highqps.vendor.flashsale.service.RateLimitExceededException;
+import io.highqps.vendor.flashsale.service.ReservationPublicationException;
 import io.highqps.vendor.flashsale.service.SoldOutException;
 import jakarta.validation.ConstraintViolationException;
 import java.net.URI;
@@ -47,6 +48,15 @@ public class ApiExceptionHandler {
     @ExceptionHandler(InventoryUnavailableException.class)
     ProblemDetail unavailable(InventoryUnavailableException exception) {
         return problem(HttpStatus.SERVICE_UNAVAILABLE, exception.getMessage(), "inventory-unavailable");
+    }
+
+    @ExceptionHandler(ReservationPublicationException.class)
+    ProblemDetail publicationUnavailable(ReservationPublicationException exception) {
+        ProblemDetail detail = problem(
+                HttpStatus.SERVICE_UNAVAILABLE, exception.getMessage(), "reservation-publication-unavailable");
+        detail.setProperty("retryable", true);
+        detail.setProperty("outcome", "reservation-may-have-succeeded");
+        return detail;
     }
 
     @ExceptionHandler(NoSuchElementException.class)

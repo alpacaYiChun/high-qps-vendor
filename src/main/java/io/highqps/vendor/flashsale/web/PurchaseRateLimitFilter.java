@@ -1,6 +1,7 @@
 package io.highqps.vendor.flashsale.web;
 
 import io.highqps.vendor.flashsale.config.FlashSaleProperties;
+import io.highqps.vendor.flashsale.service.LocalAdmissionGate;
 import io.highqps.vendor.flashsale.service.RedisRateLimiter;
 import io.highqps.vendor.flashsale.service.RedisRateLimiter.Decision;
 import jakarta.servlet.FilterChain;
@@ -23,16 +24,19 @@ public class PurchaseRateLimitFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(PurchaseRateLimitFilter.class);
 
     private final RedisRateLimiter rateLimiter;
+    private final LocalAdmissionGate localAdmissionGate;
     private final ClientIpResolver clientIpResolver;
     private final FlashSaleProperties properties;
     private final ObjectMapper objectMapper;
 
     public PurchaseRateLimitFilter(
             RedisRateLimiter rateLimiter,
+            LocalAdmissionGate localAdmissionGate,
             ClientIpResolver clientIpResolver,
             FlashSaleProperties properties,
             ObjectMapper objectMapper) {
         this.rateLimiter = rateLimiter;
+        this.localAdmissionGate = localAdmissionGate;
         this.clientIpResolver = clientIpResolver;
         this.properties = properties;
         this.objectMapper = objectMapper;
@@ -49,17 +53,17 @@ public class PurchaseRateLimitFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
         try {
+            String clientIp = clientIpResolver.resolve(request);
+            Decision localDecision = localAdmissionGate.tryAcquire(
+                    "ip", clientIp, properties.rateLimit().localIp());
+            if (!localDecision.allowed()) {
+                reject(response, localDecision, "Local client burst exceeded");
+                return;
+            }
             Decision decision = rateLimiter.tryAcquire(
-                    "ip", clientIpResolver.resolve(request), properties.rateLimit().ip());
+                    "ip", clientIp, properties.rateLimit().distributedIp());
             if (!decision.allowed()) {
-                long retrySeconds = Math.max(1, TimeUnit.MILLISECONDS.toSeconds(decision.retryAfterMillis() + 999));
-                response.setStatus(429);
-                response.setHeader("Retry-After", Long.toString(retrySeconds));
-                response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-                objectMapper.writeValue(response.getOutputStream(), Map.of(
-                        "title", "Too Many Requests",
-                        "status", 429,
-                        "detail", "Client request rate exceeded"));
+                reject(response, decision, "Distributed client rate exceeded");
                 return;
             }
         } catch (Exception exception) {
@@ -68,5 +72,16 @@ public class PurchaseRateLimitFilter extends OncePerRequestFilter {
             log.warn("IP rate limiter unavailable; allowing request to reach business limits", exception);
         }
         filterChain.doFilter(request, response);
+    }
+
+    private void reject(HttpServletResponse response, Decision decision, String detail) throws IOException {
+        long retrySeconds = Math.max(1, TimeUnit.MILLISECONDS.toSeconds(decision.retryAfterMillis() + 999));
+        response.setStatus(429);
+        response.setHeader("Retry-After", Long.toString(retrySeconds));
+        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        objectMapper.writeValue(response.getOutputStream(), Map.of(
+                "title", "Too Many Requests",
+                "status", 429,
+                "detail", detail));
     }
 }

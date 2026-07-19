@@ -8,6 +8,7 @@ import io.highqps.vendor.flashsale.repository.SeckillOrderRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.NoSuchElementException;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,6 +60,18 @@ public class OrderLifecycleService {
             return false;
         }
         return cancelPending(order, now);
+    }
+
+    @Transactional
+    public int cancelExpiredBatch(Instant now, int batchSize) {
+        List<SeckillOrder> expiredOrders = orderRepository.lockExpiredBatch(now, batchSize);
+        int cancelled = 0;
+        for (SeckillOrder order : expiredOrders) {
+            if (cancelPending(order, now)) {
+                cancelled++;
+            }
+        }
+        return cancelled;
     }
 
     private boolean cancelPending(SeckillOrder order, Instant now) {

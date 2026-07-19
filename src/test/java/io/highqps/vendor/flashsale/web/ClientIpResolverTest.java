@@ -12,7 +12,9 @@ class ClientIpResolverTest {
     @Test
     void ignoresSpoofableForwardedHeaderByDefault() {
         FlashSaleProperties properties = new FlashSaleProperties(
-                "vendor-flash-sale-2026", Duration.ofMinutes(5), Duration.ofDays(7), "group", null, false);
+                "vendor-flash-sale-2026", 64, Duration.ofMinutes(5), Duration.ofDays(7),
+                Duration.ofSeconds(2), Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofSeconds(30),
+                200, 10_000, Duration.ofSeconds(2), null, null, false);
         ClientIpResolver resolver = new ClientIpResolver(properties);
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.setRemoteAddr("10.0.0.7");
