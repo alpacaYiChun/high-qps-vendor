@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -16,8 +17,21 @@ public interface SeckillOrderRepository extends JpaRepository<SeckillOrder, UUID
 
     Optional<SeckillOrder> findByRequestId(String requestId);
 
-    List<SeckillOrder> findTop100ByStatusAndExpiresAtBeforeOrderByExpiresAtAsc(
-            OrderStatus status, Instant expiresAt);
+    @Query("select o.requestId from SeckillOrder o where o.requestId in :requestIds")
+    Set<String> findExistingRequestIds(@Param("requestIds") Collection<String> requestIds);
+
+    @Query(value = """
+            SELECT *
+              FROM seckill_order
+             WHERE status = 'PENDING'
+               AND expires_at <= :now
+             ORDER BY expires_at
+             LIMIT :batchSize
+             FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<SeckillOrder> lockExpiredBatch(
+            @Param("now") Instant now,
+            @Param("batchSize") int batchSize);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""

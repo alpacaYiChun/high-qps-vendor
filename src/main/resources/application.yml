@@ -4,7 +4,7 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/vendor_flash_sale}
     username: ${DB_USER:vendor_app}
-    password: ${DB_PASSWORD:local_vendor_password}
+    password: ${DB_PASSWORD}
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:20}
       connection-timeout: 2000
@@ -28,6 +28,36 @@ spring:
           max-active: 32
           max-idle: 16
           min-idle: 4
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    client-id: ${HOSTNAME:local}-flash-sale
+    admin:
+      fail-fast: true
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+        linger.ms: 5
+        compression.type: lz4
+        spring.json.add.type.headers: false
+    consumer:
+      group-id: vendor-flash-sale-order-creators-v1
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        isolation.level: read_committed
+        spring.json.trusted.packages: io.highqps.vendor.flashsale.service
+        spring.json.value.default.type: io.highqps.vendor.flashsale.service.ReservationEvent
+        spring.json.use.type.headers: false
+    listener:
+      ack-mode: record
   threads:
     virtual:
       enabled: true
@@ -59,18 +89,39 @@ management:
 
 flash-sale:
   campaign-id: ${CAMPAIGN_ID:vendor-flash-sale-2026}
+  inventory-bootstrap-enabled: ${INVENTORY_BOOTSTRAP_ENABLED:false}
+  redis-partition-count: ${REDIS_PARTITION_COUNT:64}
   payment-timeout: 5m
   buyer-marker-ttl: 7d
-  stream-group: order-creators
+  publication-timeout: 2s
+  publication-recovery-delay: 5s
+  materialization-recovery-delay: 30s
+  publication-lease: 30s
+  publication-batch-size: 200
+  publication-recovery-poll-delay: 1000
+  local-limiter-maximum-entries: 500000
+  sold-out-cache-ttl: 2s
   trust-forward-headers: ${TRUST_FORWARD_HEADERS:false}
+  messaging:
+    reservation-topic: ${RESERVATION_TOPIC:vendor.flash-sale.reservation.v1}
+    reservation-dead-letter-topic: ${RESERVATION_DLT_TOPIC:vendor.flash-sale.reservation.dlt.v1}
+    topic-partitions: ${KAFKA_TOPIC_PARTITIONS:48}
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
+    consumer-concurrency: ${KAFKA_CONSUMER_CONCURRENCY:8}
   rate-limit:
-    ip:
-      capacity: 30
+    local-ip:
+      capacity: 20
       refill-per-second: 10
+    distributed-ip:
+      capacity: 60
+      refill-per-second: 30
+    local-product:
+      capacity: 20000
+      refill-per-second: 10000
     user:
       capacity: 10
       refill-per-second: 5
-    product:
+    user-product:
       capacity: 2
       refill-per-second: 0.5
 

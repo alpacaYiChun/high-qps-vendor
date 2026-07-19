@@ -8,11 +8,15 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(
+        name = "flash-sale.inventory-bootstrap-enabled",
+        havingValue = "true")
 public class InventoryInitializer {
 
     private static final Logger log = LoggerFactory.getLogger(InventoryInitializer.class);

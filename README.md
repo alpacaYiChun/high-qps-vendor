@@ -1,68 +1,118 @@
 # High-QPS Vendor Flash-Sale Backend
 
-A production-oriented Spring Boot flash-sale service. Redis handles the high-contention admission path, while PostgreSQL remains the durable source of truth for orders.
+Spring Boot backend for high-contention flash sales. The request path sheds excess traffic before inventory, Redis performs the atomic reservation, Kafka durably buffers accepted reservations, and PostgreSQL stores the order and cancellation ledger.
 
-## What is implemented
+This repository deliberately treats delivery as **at least once**. Correctness comes from stable idempotency keys, a Redis reservation ledger, a Kafka broker acknowledgement, and a PostgreSQL Inbox—not from claiming that distributed processing is exactly once.
 
-- Atomic Redis stock pre-decrement with Lua.
-- The stock decrement, one-user/one-product marker, and Redis Stream event are written in the **same Redis transaction boundary**.
-- Asynchronous order creation through a Redis Stream consumer group.
-- Idempotent order creation using a unique client request ID.
-- Five-minute payment deadline.
-- Conditional database transitions prevent payment and cancellation from both winning.
-- Transactional outbox guarantees eventual Redis inventory return after cancellation.
-- Three-layer token-bucket rate limiting: IP, user, and user/product.
-- Redis server time is used by the distributed rate limiter, avoiding application-node clock skew.
-- Idle pending messages are reclaimed from dead consumers with `XPENDING` + `XCLAIM`.
-- Flyway migrations, Actuator probes, Prometheus metrics, Docker Compose, CI, and unit tests.
-
-## Architecture
+## Request path
 
 ```mermaid
 flowchart TD
-    C[Client] --> E[Edge IP limit]
-    E --> A[Spring Boot API]
-    A --> B[Redis user limits]
-    B --> L[Lua reserve]
-    L --> R[(Redis stock)]
-    L --> S[Redis Stream]
-    S --> W[Order consumer]
-    W --> D[(PostgreSQL orders)]
-    D --> X[Expiry scanner]
-    X --> O[(Return outbox)]
-    O --> P[Outbox publisher]
-    P --> R
+    C[Client] --> W[CDN / WAF]
+    W --> N[Nginx IP + product limits]
+    N --> L[Local bounded token buckets]
+    L --> D[Distributed IP/user limits]
+    D --> R[Redis partition-local Lua reservation]
+    R --> K[Kafka reservation topic]
+    K --> I[PostgreSQL Inbox]
+    I --> O[Pending order]
+    O --> E[SKIP LOCKED expiry workers]
+    E --> X[Inventory-return Outbox]
+    X --> R
 ```
 
-The important boundary is the reservation Lua script:
+Only a broker-acknowledged reservation receives `202 Accepted`. If the broker acknowledgement is uncertain, the API returns `503` and the client must retry with the same `Idempotency-Key` or poll by request ID.
 
-1. Check the buyer marker.
-2. Check available inventory.
-3. Decrement inventory.
-4. Set the buyer marker.
-5. Append `ORDER_RESERVED` to the Redis Stream.
+## Implemented production controls
 
-All five operations execute atomically. There is no gap in which stock is deducted but the order event is lost.
+### Multi-level admission
 
-## Run locally
+- Nginx limits both source IP and normalized product URI.
+- A bounded Caffeine token-bucket cache drops per-instance bursts without contacting Redis.
+- Redis token buckets enforce distributed IP, user, and user/product limits using Redis server time.
+- A short sold-out negative cache avoids repeating the full reservation script. Idempotent retries check their reservation marker before being rejected.
+- Redis unavailability fails the inventory path closed. Perimeter IP limiting may fail open because deeper business limits still fail closed.
+
+The local product limit protects each application instance; it is not a global entitlement counter. A real sale must also enforce campaign admission at the CDN, WAF, API gateway, or waiting-room layer.
+
+### Partitioned Redis inventory
+
+Products are assigned to logical Redis partitions. Keys touched by one Lua script share a partition-specific cluster hash tag:
+
+```text
+flash-sale:{campaign:p17}:stock:1001
+flash-sale:{campaign:p17}:buyer:1001:<hashed-user>
+flash-sale:{campaign:p17}:reservation:<request-id>
+flash-sale:{campaign:p17}:unpublished-reservations
+flash-sale:{campaign:p17}:unmaterialized-reservations
+```
+
+This avoids the former design where every product and one global Stream were forced into one Redis slot. One extremely hot SKU still has one serialization point; upstream admission must cap requests reaching that key. Splitting a single SKU across escrow buckets is a separate business design because one-user/one-product enforcement and stock redistribution become distributed-consistency problems.
+
+### Redis to Kafka recovery
+
+The reservation Lua script atomically:
+
+1. validates Redis key types;
+2. checks the one-user/one-product marker;
+3. checks and decrements inventory;
+4. writes the buyer and reservation records;
+5. indexes the reservation as `unpublished` and `unmaterialized`.
+
+The API publishes the event with Kafka producer idempotence and `acks=all`. Two repair paths close acknowledgement gaps:
+
+- `ReservationPublicationRecovery` leases and republishes reservations that were never confirmed in Kafka.
+- `ReservationMaterializationReconciler` checks reservations that still have no durable database order and replays them.
+
+A Kafka acknowledgement followed by a crash can produce a duplicate. That is intentional and safe: Kafka events are keyed by request ID for distribution, while the database Inbox removes duplicates.
+
+### Kafka consumption
+
+- Reservation and dead-letter topics are explicitly created with matching partition counts.
+- Consumers run concurrently and commit offsets only after the listener returns successfully.
+- The database transaction inserts the Inbox record and order together.
+- `ON CONFLICT` makes the consumer idempotent under redelivery and consumer rebalancing.
+- Poison records use exponential retry and then move to the dead-letter topic.
+
+Production should use at least three brokers, replication factor three, `min.insync.replicas=2`, rack awareness, disk alerts, consumer-lag alerts, and tested DLT replay procedures. The one-broker Compose configuration is strictly for local execution.
+
+### Five-minute cancellation
+
+Expired orders are claimed in database batches with `FOR UPDATE SKIP LOCKED`, allowing multiple application replicas to cancel different rows concurrently. Each successful `PENDING -> CANCELLED` transition inserts an inventory-return Outbox row in the same transaction.
+
+Outbox workers also use `SKIP LOCKED`. Redis inventory is restored only when the buyer marker still belongs to that request, making retries safe. Payment and cancellation both use conditional state transitions, so only one can win.
+
+## Idempotency contract
+
+`Idempotency-Key` is required and must remain stable for every retry of one logical purchase. The system enforces idempotency at four boundaries:
+
+| Boundary | Mechanism |
+|---|---|
+| HTTP retry | Redis buyer/reservation marker |
+| Kafka producer ambiguity | Stable request ID and safe republish |
+| Kafka consumer redelivery | PostgreSQL `reservation_event_inbox` |
+| Inventory-return retry | Redis compare-and-restore Lua script |
+
+Do not generate a new key after a timeout. A `503` can mean the Redis reservation succeeded while Kafka acknowledgement was not observed.
+
+## Local execution
 
 Requirements: Docker with Compose.
 
 ```bash
+export DB_PASSWORD="$(openssl rand -hex 24)"
 docker compose up --build
 ```
 
-Wait for the app to become healthy:
+Compose starts PostgreSQL, Redis with AOF, a single Kafka broker, and the application. It enables controlled inventory bootstrap for seed product `1001`. Production defaults to bootstrap disabled because reconstructing live Redis stock from an incomplete database snapshot can oversell.
+
+Check readiness:
 
 ```bash
 curl http://localhost:8080/actuator/health/readiness
 ```
 
-The Flyway migration creates seed product `1001` with stock `100`.
-
-### Reserve one item
-
-Use a stable `Idempotency-Key` when retrying the same logical request.
+Reserve one item:
 
 ```bash
 curl -i -X POST http://localhost:8080/api/v1/products/1001/purchase \
@@ -70,85 +120,72 @@ curl -i -X POST http://localhost:8080/api/v1/products/1001/purchase \
   -H 'Idempotency-Key: purchase-42-0001'
 ```
 
-The endpoint returns `202 Accepted`. It does not wait for the database order insert.
-
-### Poll asynchronous order creation
+Poll order materialization:
 
 ```bash
 curl http://localhost:8080/api/v1/orders/by-request/purchase-42-0001 \
   -H 'X-User-Id: user-42'
 ```
 
-The response is either `PROCESSING` or contains the durable order ID and `PENDING` status.
+The identity header is an adapter for a trusted gateway. Public deployments must derive it from a verified session or JWT and must prevent direct access to the application service.
 
-### Pay
+## Load test
+
+The k6 workload uses constant arrival rate and treats accepted, sold-out, throttled, and retryable-uncertain responses as bounded outcomes:
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/orders/ORDER_UUID/pay \
-  -H 'X-User-Id: user-42'
+k6 run \
+  -e BASE_URL=http://localhost:8080 \
+  -e PRODUCT_ID=1001 \
+  -e REQUEST_RATE=5000 \
+  -e DURATION=30s \
+  load/k6-flash-sale.js
 ```
 
-For a real payment provider, this endpoint should be replaced by a signed, idempotent payment webhook. Never trust a browser to assert that payment succeeded.
+Do not publish a capacity number from a laptop run. Run staged tests against the intended instance sizes and failure modes, recording at least:
 
-If payment does not win before the deadline, the scanner changes `PENDING -> CANCELLED` and creates an inventory-return outbox record in the same PostgreSQL transaction. The publisher then runs an idempotent Lua script that increments inventory only when the buyer marker still belongs to the cancelled request.
+- admission rate at every layer;
+- Redis shard CPU, command latency, rejected connections and replication lag;
+- Kafka produce latency, ISR changes, partition skew and consumer lag;
+- Inbox conflict rate and database lock/connection saturation;
+- unpublished and unmaterialized reservation age;
+- expiry backlog and inventory-return Outbox age;
+- end-to-end accepted-to-order latency.
 
-## API behavior
+## Important configuration
 
-| Endpoint | Result |
+| Variable | Local default | Production direction |
+|---|---:|---|
+| `REDIS_PARTITION_COUNT` | `64` | Size from catalog distribution and shard count |
+| `KAFKA_TOPIC_PARTITIONS` | `48` | Size from accepted order throughput and consumer fleet |
+| `KAFKA_REPLICATION_FACTOR` | `1` | `3` |
+| `KAFKA_CONSUMER_CONCURRENCY` | `8` | Tune with partitions and DB capacity |
+| `INVENTORY_BOOTSTRAP_ENABLED` | `false` | Keep false while a campaign is live |
+| `DB_POOL_SIZE` | `20` | Bound below database connection budget |
+| `TRUST_FORWARD_HEADERS` | `false` | Enable only behind a proxy that overwrites the header |
+
+Detailed timings and rate policies are in `src/main/resources/application.yml`.
+
+## Failure semantics
+
+| Failure | Behavior |
 |---|---|
-| `POST /api/v1/products/{id}/purchase` | `202`, `409 sold-out/duplicate`, or `429` |
-| `GET /api/v1/orders/by-request/{requestId}` | `202 PROCESSING` or `200` |
-| `GET /api/v1/orders/{orderId}` | Current durable order state |
-| `POST /api/v1/orders/{orderId}/pay` | Paid order or `409` after expiry |
+| Application dies before Redis reserve | No reservation exists |
+| Application dies after Redis reserve, before Kafka ACK | `unpublished` lease republishes |
+| Kafka ACK succeeds but Redis marker update fails | Safe duplicate publish; Inbox deduplicates |
+| Consumer dies before DB commit | Kafka redelivers |
+| Consumer dies after DB commit, before offset commit | Inbox suppresses duplicate order |
+| Database remains unavailable | Kafka lag grows; admission should be reduced before storage is exhausted |
+| Payment races expiry | Conditional update allows only one terminal transition |
+| Outbox worker dies after Redis restore | Retry sees marker removed and cannot restore twice |
+| Redis loses acknowledged data | Redis replication/AOF settings determine loss; pause the campaign and reconcile before reopening |
 
-`X-User-Id` is a gateway identity adapter. Populate it only from a verified JWT/session principal at a trusted gateway; do not trust this header from the public internet.
+Redis is not presented as a consensus ledger. `WAIT`/`WAITAOF`, replicas, AOF policy, `noeviction`, memory isolation, and a campaign pause/reconciliation runbook must be chosen from the business loss budget.
 
-## Rate limiting
-
-Rate limiting is deliberately layered:
-
-| Layer | Default | Failure policy | Purpose |
-|---|---:|---|---|
-| Edge/IP | 10 requests/s, burst 30 | Fail open in app | Absorb bots and accidental floods |
-| User | 5 requests/s, burst 10 | Fail closed | Bound an authenticated account |
-| User + product | 0.5 requests/s, burst 2 | Fail closed | Stop purchase-button hammering |
-
-The application buckets are stored in Redis and updated atomically by Lua, so limits work across multiple application replicas. Identities are SHA-256 hashed before becoming Redis keys. `deploy/nginx.conf` shows the matching edge limit.
-
-`TRUST_FORWARD_HEADERS` defaults to `false`, which prevents clients from spoofing `X-Forwarded-For`. Set it to `true` only when direct access to the service is blocked and a trusted proxy overwrites the header.
-
-## Consistency and failure behavior
-
-- **API dies after reserve:** the event already exists in Redis Stream; a consumer creates the order.
-- **Database is unavailable:** the Stream message remains pending and is retried/reclaimed.
-- **Consumer dies after DB commit but before ACK:** unique `request_id` makes redelivery idempotent.
-- **Payment races cancellation:** both use `WHERE status = 'PENDING'`; only one update succeeds.
-- **Redis is unavailable:** purchase admission fails closed, preventing untracked sales.
-- **Redis data is lost:** on restart, missing stock keys are reconstructed from product total stock minus durable `PENDING` and `PAID` quantity.
-- **App dies after DB cancellation:** the durable outbox keeps retrying the Redis return.
-
-Redis is configured with AOF in Compose. Production should use Redis replication/managed failover and PostgreSQL backups. The stream, stock, and buyer keys share the campaign hash tag (`{vendor-flash-sale-2026}`), allowing the reservation Lua script to run on Redis Cluster. Very large campaigns should be partitioned into multiple campaign/shard hash tags to avoid a single hot Redis slot.
-
-## Configuration
-
-| Environment variable | Default |
-|---|---|
-| `DB_URL` | `jdbc:postgresql://localhost:5432/vendor_flash_sale` |
-| `DB_USER` / `DB_PASSWORD` | `vendor_app` / `local_vendor_password` |
-| `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` |
-| `CAMPAIGN_ID` | `vendor-flash-sale-2026` |
-| `TRUST_FORWARD_HEADERS` | `false` |
-
-Additional limits and worker intervals are under `flash-sale` in `application.yml`.
-
-## Build and test
+## Build
 
 ```bash
 mvn clean verify
 ```
 
-The project targets Java 21 and Spring Boot 4.1.0.
-
-## Production extensions
-
-Before a real public sale, add verified authentication, signed payment callbacks, product/campaign administration, fraud scoring, WAF/CDN controls, alerts for Stream pending depth and outbox age, load tests, database partitioning/retention, and a reconciliation job comparing Redis inventory with durable orders. Multi-region active/active inventory requires a deliberate ownership or escrow design; do not stretch a single Redis counter across regions and assume it remains correct.
+The project targets Java 21 and Spring Boot 4.1.0. CI runs the Maven verification and container build on every pull request.

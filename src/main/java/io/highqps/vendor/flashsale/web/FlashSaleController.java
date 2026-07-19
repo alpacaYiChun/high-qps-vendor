@@ -3,9 +3,9 @@ package io.highqps.vendor.flashsale.web;
 import io.highqps.vendor.flashsale.service.FlashSaleService;
 import io.highqps.vendor.flashsale.service.FlashSaleService.PurchaseAccepted;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.net.URI;
-import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,14 +27,13 @@ public class FlashSaleController {
 
     @PostMapping("/{productId}/purchase")
     public ResponseEntity<PurchaseAccepted> purchase(
-            @PathVariable long productId,
+            @PathVariable @Positive long productId,
             @RequestHeader("X-User-Id") @Size(min = 1, max = 100) String userId,
-            @RequestHeader(value = "Idempotency-Key", required = false)
+            @RequestHeader("Idempotency-Key")
                     @Pattern(regexp = "[A-Za-z0-9._:-]{8,80}") String idempotencyKey) {
-        String requestId = idempotencyKey == null ? UUID.randomUUID().toString() : idempotencyKey;
-        PurchaseAccepted accepted = flashSaleService.purchase(productId, userId, requestId);
+        PurchaseAccepted accepted = flashSaleService.purchase(productId, userId, idempotencyKey);
         return ResponseEntity.accepted()
-                .location(URI.create("/api/v1/orders/by-request/" + requestId))
+                .location(URI.create("/api/v1/orders/by-request/" + idempotencyKey))
                 .body(accepted);
     }
 }
